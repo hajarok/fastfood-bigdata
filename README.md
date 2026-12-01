@@ -1,4 +1,3 @@
-
 # Pipeline temps réel avec Spark et Kafka : analyse des commandes FastFood.ma
 
 Projet du module **Écosystème Big Data 2**, 5e année, EMSI Rabat (année universitaire 2026-2027).
@@ -49,7 +48,10 @@ fastfood-bigdata/
 ├── README.md
 └── work/                     # monté dans Jupyter et dans les workers (/home/jovyan/work)
     ├── producer.py           # générateur de commandes et de restaurants
+    ├── partie5_streaming.py  # Jalon 2 : Structured Streaming (console, Bronze, modes, watermark)
+    ├── partie6_pipeline.py   # Jalon 2 : Silver, fenêtres, Gold Delta (MERGE), reprise
     ├── data/                 # données générées (non versionnées)
+    ├── jars/                 # connecteurs Kafka / S3 / Delta copiés localement (non versionnés)
     └── notebooks/
         ├── partie1.ipynb     # cluster et SparkSession
         ├── partie2.ipynb     # SparkCore (RDD)
@@ -130,7 +132,47 @@ Vérifier le contenu du Data Lake :
 docker exec minio mc ls --recursive local/lake/
 ```
 
-### 5. Arrêter
+### 5. Jalon 2 : streaming (Parties 5 et 6)
+
+Les Parties 5 et 6 sont des **scripts PySpark** (une requête de streaming tourne sans fin : un script démarre et
+arrête proprement ses requêtes, ce qui rend la démonstration reproductible).
+
+a) Copier une fois les jars des connecteurs dans `work/jars/` (après avoir exécuté au moins une fois les notebooks,
+qui les téléchargent dans `~/.ivy2/jars`) :
+
+```powershell
+docker exec jupyter bash -c "mkdir -p /home/jovyan/work/jars && cp /home/jovyan/.ivy2/jars/*.jar /home/jovyan/work/jars/ && rm -f /home/jovyan/work/jars/*slf4j*"
+```
+
+b) Dans un **premier terminal**, lancer le producteur Kafka (laisser tourner) :
+
+```powershell
+docker exec -it jupyter python -u /home/jovyan/work/producer.py --mode kafka --rate 20
+```
+
+c) Dans un **second terminal**, lancer la partie voulue :
+
+```powershell
+docker exec -it -e PYTHONPATH=/usr/local/spark/python:/usr/local/spark/python/lib/py4j-0.10.9.7-src.zip jupyter python -u /home/jovyan/work/partie5_streaming.py
+docker exec -it -e PYTHONPATH=/usr/local/spark/python:/usr/local/spark/python/lib/py4j-0.10.9.7-src.zip jupyter python -u /home/jovyan/work/partie6_pipeline.py
+```
+
+| Script                   | Contenu                                                                                                                                                                                                         |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `partie5_streaming.py` | Lecture Kafka + `from_json`, couche Bronze (JSON), comptage en mode `complete`, fenêtres avec watermark de 10 min en mode `update` et lignes ignorées                                                   |
+| `partie6_pipeline.py`  | Déduplication (`dropDuplicatesWithinWatermark`), jointure stream-static, Silver Parquet, fenêtres tumbling / sliding / session, Gold Delta par `MERGE`, `DESCRIBE HISTORY`, test d'arrêt et de reprise |
+
+d) Vérifications utiles pendant la démonstration :
+
+```powershell
+docker exec minio mc ls --recursive local/lake/ --summarize
+docker exec minio mc cat local/lake/checkpoints/silver_orders_clean/offsets/8
+docker exec minio mc ls --recursive local/lake/gold/kpi_city_10min/_delta_log/
+```
+
+Arrêter le producteur avec `Ctrl + C` (ou `docker exec jupyter pkill -f producer.py`).
+
+### 6. Arrêter
 
 ```powershell
 docker compose down        # arrête tout (les données MinIO sont conservées dans le volume)
@@ -146,6 +188,10 @@ Docker Desktop ne dispose alors que d'environ 3,7 Go. Pour le Jalon 1 :
 ```powershell
 docker compose stop kafka kafka-init       # Kafka n'est pas utilisé dans les Parties 1 à 4
 ```
+
+Pour le Jalon 2, Kafka est limité à 512 Mo de heap, un seul worker suffit (`docker compose stop spark-worker-2`),
+et les scripts utilisent `spark.executor.memory=768m`, `spark.sql.shuffle.partitions=4` et les jars locaux
+(`extraClassPath`) pour éviter que les executors téléchargent le jar AWS de 280 Mo.
 
 Pour la Partie 4 (composantes connexes), un seul worker suffit :
 
@@ -166,3 +212,11 @@ Le notebook de la Partie 4 utilise aussi `localCheckpoint()`, `spark.sql.maxPlan
 - CA par ville : Casablanca 861 635,73 MAD, Rabat 608 437,57, Marrakech 399 662,95, Tanger 319 671,11
 - Jointure en `BroadcastHashJoin` ; UDF Python environ 3 fois plus lente que `when/otherwise`
 - Graphe : 10 740 sommets, 12 309 arêtes, 4 composantes connexes (une par ville)
+
+## Principaux résultats (Jalon 2)
+
+- Watermark de 10 minutes : 3 événements trop en retard ignorés (`numRowsDroppedByWatermark`)
+- Gold (fenêtre 21:40–21:50) : Casablanca 427 commandes / 55 621,39 MAD, Rabat 281 / 41 605,82, Marrakech 210 / 25 249,38, Tanger 177 / 22 697,21
+- Taux d'annulation (fenêtre glissante) : Marrakech 17,39 %, Tanger 12,5 %, Casablanca 7,41 %, Rabat 3,51 %
+- Table Delta Gold : 14 versions (CREATE TABLE puis 13 `MERGE`)
+- Reprise après 2 minutes d'arrêt : redémarrage exactement aux mêmes offsets, 3 088 événements rattrapés, 0 doublon dans Silver
