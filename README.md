@@ -1,0 +1,168 @@
+
+# Pipeline temps réel avec Spark et Kafka : analyse des commandes FastFood.ma
+
+Projet du module **Écosystème Big Data 2**, 5e année, EMSI Rabat (année universitaire 2026-2027).
+
+**Binôme :** Imane AIT M'HAND et Hajar RAHHOU
+
+FastFood.ma est une plateforme fictive de livraison de repas (Casablanca, Rabat, Marrakech, Tanger).
+Le projet traite les commandes avec **Apache Spark** (SparkCore, Spark SQL, GraphFrames, Structured Streaming),
+**Apache Kafka** et un Data Lake **MinIO** organisé en couches Bronze, Silver et Gold.
+
+- **Jalon 1 (ce dépôt)** : Parties 1 à 4, traitement batch et analyse de graphes
+- **Jalon 2** : Parties 5 et 6, streaming depuis Kafka et Delta Lake (à venir)
+
+---
+
+## Architecture
+
+```
+producer.py ──> Kafka (topic orders, 3 partitions) ──> Spark ──> MinIO (lake/)
+                                                                   ├── bronze/   données brutes (JSON)
+                                                                   ├── silver/   données nettoyées (Parquet)
+                                                                   └── gold/     indicateurs (Delta Lake, Jalon 2)
+```
+
+| Service                                  | Image                                    | Rôle                                                   | Interface                                    |
+| ---------------------------------------- | ---------------------------------------- | ------------------------------------------------------- | -------------------------------------------- |
+| `kafka`                                | `apache/kafka:3.8.0`                   | Bus de messages (mode KRaft)                            | `localhost:29092`                          |
+| `kafka-init`                           | `apache/kafka:3.8.0`                   | Crée le topic `orders` (3 partitions) puis s'arrête | -                                            |
+| `minio`                                | `bitnamilegacy/minio`                  | Stockage objet S3, crée le bucket `lake`             | API `localhost:9000`                       |
+| `spark-master`                         | `jupyter/pyspark-notebook:spark-3.5.3` | Cluster Manager (standalone)                            | http://localhost:8080                        |
+| `spark-worker-1` et `spark-worker-2` | `jupyter/pyspark-notebook:spark-3.5.3` | Workers (2 cœurs, 2 Go chacun)                         | http://localhost:8081, http://localhost:8082 |
+| `jupyter`                              | `jupyter/pyspark-notebook:spark-3.5.3` | Notebooks PySpark (driver)                              | http://localhost:8888 (token `bigdata`)    |
+
+Spark UI de l'application en cours : http://localhost:4040
+
+**Choix techniques :**
+
+- Les images officielles `minio/minio` et `minio/mc` ne sont plus disponibles sur Docker Hub : nous utilisons `bitnamilegacy/minio`, qui contient aussi le client `mc`.
+- Master, Workers et Jupyter utilisent la même image, pour avoir exactement les mêmes versions de Spark et de Python sur le driver et les executors.
+
+---
+
+## Structure du dépôt
+
+```
+fastfood-bigdata/
+├── docker-compose.yml        # tout l'environnement
+├── README.md
+└── work/                     # monté dans Jupyter et dans les workers (/home/jovyan/work)
+    ├── producer.py           # générateur de commandes et de restaurants
+    ├── data/                 # données générées (non versionnées)
+    └── notebooks/
+        ├── partie1.ipynb     # cluster et SparkSession
+        ├── partie2.ipynb     # SparkCore (RDD)
+        ├── partie3.ipynb     # Spark SQL et DataFrames, couche Silver
+        └── partie4.ipynb     # GraphFrames
+```
+
+---
+
+## Prérequis
+
+- **Docker Desktop** démarré (« Engine running »)
+- Au moins **8 Go de RAM** sur la machine (voir la section *Mémoire* plus bas)
+- Une connexion Internet au premier lancement (téléchargement des images et des packages Spark)
+
+---
+
+## Lancer le projet
+
+Toutes les commandes se lancent depuis le dossier `fastfood-bigdata` (PowerShell sous Windows).
+
+### 1. Démarrer l'environnement
+
+```powershell
+docker compose up -d
+docker compose ps
+```
+
+Vérifications :
+
+- http://localhost:8080 affiche **Alive Workers: 2**
+- `docker compose logs kafka-init` affiche `Topic: orders  PartitionCount: 3`
+- le bucket existe :
+
+```powershell
+docker exec minio mc alias set local http://localhost:9000 minioadmin minioadmin
+docker exec minio mc ls local
+```
+
+### 2. Générer les données
+
+```powershell
+docker exec -w /home/jovyan/work jupyter python producer.py --mode restaurants
+docker exec -w /home/jovyan/work jupyter python producer.py --mode file --n 50000
+```
+
+Résultat : `work/data/restaurants.json` (200 restaurants) et `work/data/orders_history.jsonl` (50 000 événements,
+environ 5 % d'événements en retard et 2 % de doublons).
+
+### 3. Déposer les données dans la couche Bronze
+
+```powershell
+docker cp work\data\orders_history.jsonl minio:/tmp/orders_history.jsonl
+docker exec minio mc cp /tmp/orders_history.jsonl local/lake/bronze/history/orders_history.jsonl
+
+docker cp work\data\restaurants.json minio:/tmp/restaurants.json
+docker exec minio mc cp /tmp/restaurants.json local/lake/bronze/referentiel/restaurants.json
+```
+
+### 4. Exécuter les notebooks
+
+Ouvrir http://localhost:8888 (token `bigdata`), aller dans `work/notebooks/`, puis exécuter les notebooks **dans l'ordre**,
+cellule par cellule :
+
+| Notebook          | Contenu                                                                                                     |
+| ----------------- | ----------------------------------------------------------------------------------------------------------- |
+| `partie1.ipynb` | SparkSession connectée au Master, version, cœurs disponibles                                              |
+| `partie2.ipynb` | RDD : CA et panier moyen par ville, top 5 des restaurants, lineage                                          |
+| `partie3.ipynb` | Schéma explicite, DataFrame et SQL, jointure, UDF vs `when/otherwise`, Parquet Silver, `explain(True)` |
+| `partie4.ipynb` | GraphFrames : degrés, PageRank, composantes connexes, motifs, `aggregateMessages`                        |
+
+Avant d'ouvrir un nouveau notebook, arrêter le kernel du précédent (**Kernel → Shut Down Kernel**) pour libérer
+les cœurs du cluster.
+
+Vérifier le contenu du Data Lake :
+
+```powershell
+docker exec minio mc ls --recursive local/lake/
+```
+
+### 5. Arrêter
+
+```powershell
+docker compose down        # arrête tout (les données MinIO sont conservées dans le volume)
+docker compose down -v     # arrête tout et supprime aussi les données MinIO
+```
+
+---
+
+## Mémoire (machines à 8 Go de RAM)
+
+Docker Desktop ne dispose alors que d'environ 3,7 Go. Pour le Jalon 1 :
+
+```powershell
+docker compose stop kafka kafka-init       # Kafka n'est pas utilisé dans les Parties 1 à 4
+```
+
+Pour la Partie 4 (composantes connexes), un seul worker suffit :
+
+```powershell
+docker compose stop spark-worker-2
+# ... exécuter partie4.ipynb ...
+docker compose start spark-worker-2
+```
+
+Le notebook de la Partie 4 utilise aussi `localCheckpoint()`, `spark.sql.maxPlanStringLength` et
+`connectedComponents(algorithm="graphx")` pour limiter la mémoire du driver.
+
+---
+
+## Principaux résultats (Jalon 1)
+
+- 15 243 commandes livrées après suppression des doublons
+- CA par ville : Casablanca 861 635,73 MAD, Rabat 608 437,57, Marrakech 399 662,95, Tanger 319 671,11
+- Jointure en `BroadcastHashJoin` ; UDF Python environ 3 fois plus lente que `when/otherwise`
+- Graphe : 10 740 sommets, 12 309 arêtes, 4 composantes connexes (une par ville)
