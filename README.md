@@ -1,222 +1,140 @@
-# Pipeline temps réel avec Spark et Kafka : analyse des commandes FastFood.ma
+<div align="center">
+    <a href="https://www.php.net">
+        <img
+            alt="PHP"
+            src="https://www.php.net/images/logos/new-php-logo.svg"
+            width="150">
+    </a>
+</div>
 
-Projet du module **Écosystème Big Data 2**, 5e année, EMSI Rabat (année universitaire 2026-2027).
+# The PHP Interpreter
 
-**Binôme :** Imane AIT M'HAND et Hajar RAHHOU
+PHP is a popular general-purpose scripting language that is especially suited to
+web development. Fast, flexible and pragmatic, PHP powers everything from your
+blog to the most popular websites in the world. PHP is distributed under the
+[PHP License v3.01](LICENSE).
 
-FastFood.ma est une plateforme fictive de livraison de repas (Casablanca, Rabat, Marrakech, Tanger).
-Le projet traite les commandes avec **Apache Spark** (SparkCore, Spark SQL, GraphFrames, Structured Streaming),
-**Apache Kafka** et un Data Lake **MinIO** organisé en couches Bronze, Silver et Gold.
+[![Push](https://github.com/php/php-src/actions/workflows/push.yml/badge.svg)](https://github.com/php/php-src/actions/workflows/push.yml)
+[![Fuzzing Status](https://oss-fuzz-build-logs.storage.googleapis.com/badges/php.svg)](https://bugs.chromium.org/p/oss-fuzz/issues/list?sort=-opened&can=1&q=proj:php)
 
-- **Jalon 1 (ce dépôt)** : Parties 1 à 4, traitement batch et analyse de graphes
-- **Jalon 2** : Parties 5 et 6, streaming depuis Kafka et Delta Lake (à venir)
+## Documentation
 
----
+The PHP manual is available at [php.net/docs](https://www.php.net/docs).
 
-## Architecture
+## Installation
 
-```
-producer.py ──> Kafka (topic orders, 3 partitions) ──> Spark ──> MinIO (lake/)
-                                                                   ├── bronze/   données brutes (JSON)
-                                                                   ├── silver/   données nettoyées (Parquet)
-                                                                   └── gold/     indicateurs (Delta Lake, Jalon 2)
-```
+### Prebuilt packages and binaries
 
-| Service                                  | Image                                    | Rôle                                                   | Interface                                    |
-| ---------------------------------------- | ---------------------------------------- | ------------------------------------------------------- | -------------------------------------------- |
-| `kafka`                                | `apache/kafka:3.8.0`                   | Bus de messages (mode KRaft)                            | `localhost:29092`                          |
-| `kafka-init`                           | `apache/kafka:3.8.0`                   | Crée le topic `orders` (3 partitions) puis s'arrête | -                                            |
-| `minio`                                | `bitnamilegacy/minio`                  | Stockage objet S3, crée le bucket `lake`             | API `localhost:9000`                       |
-| `spark-master`                         | `jupyter/pyspark-notebook:spark-3.5.3` | Cluster Manager (standalone)                            | http://localhost:8080                        |
-| `spark-worker-1` et `spark-worker-2` | `jupyter/pyspark-notebook:spark-3.5.3` | Workers (2 cœurs, 2 Go chacun)                         | http://localhost:8081, http://localhost:8082 |
-| `jupyter`                              | `jupyter/pyspark-notebook:spark-3.5.3` | Notebooks PySpark (driver)                              | http://localhost:8888 (token `bigdata`)    |
+Prebuilt packages and binaries can be used to get up and running fast with PHP.
 
-Spark UI de l'application en cours : http://localhost:4040
+For Windows, the PHP binaries can be obtained from
+[windows.php.net](https://windows.php.net). After extracting the archive the
+`*.exe` files are ready to use.
 
-**Choix techniques :**
+For other systems, see the [installation chapter](https://www.php.net/install).
 
-- Les images officielles `minio/minio` et `minio/mc` ne sont plus disponibles sur Docker Hub : nous utilisons `bitnamilegacy/minio`, qui contient aussi le client `mc`.
-- Master, Workers et Jupyter utilisent la même image, pour avoir exactement les mêmes versions de Spark et de Python sur le driver et les executors.
+### Building PHP source code
 
----
+*For Windows, see [Build your own PHP on Windows](https://wiki.php.net/internals/windows/stepbystepbuild_sdk_2).*
 
-## Structure du dépôt
+For a minimal PHP build from Git, you will need autoconf, bison, and re2c. For
+a default build, you will additionally need libxml2 and libsqlite3.
 
-```
-fastfood-bigdata/
-├── docker-compose.yml        # tout l'environnement
-├── README.md
-└── work/                     # monté dans Jupyter et dans les workers (/home/jovyan/work)
-    ├── producer.py           # générateur de commandes et de restaurants
-    ├── partie5_streaming.py  # Jalon 2 : Structured Streaming (console, Bronze, modes, watermark)
-    ├── partie6_pipeline.py   # Jalon 2 : Silver, fenêtres, Gold Delta (MERGE), reprise
-    ├── data/                 # données générées (non versionnées)
-    ├── jars/                 # connecteurs Kafka / S3 / Delta copiés localement (non versionnés)
-    └── notebooks/
-        ├── partie1.ipynb     # cluster et SparkSession
-        ├── partie2.ipynb     # SparkCore (RDD)
-        ├── partie3.ipynb     # Spark SQL et DataFrames, couche Silver
-        └── partie4.ipynb     # GraphFrames
-```
+On Ubuntu, you can install these using:
 
----
+    sudo apt install -y pkg-config build-essential autoconf bison re2c \
+                        libxml2-dev libsqlite3-dev
 
-## Prérequis
+On Fedora, you can install these using:
 
-- **Docker Desktop** démarré (« Engine running »)
-- Au moins **8 Go de RAM** sur la machine (voir la section *Mémoire* plus bas)
-- Une connexion Internet au premier lancement (téléchargement des images et des packages Spark)
+    sudo dnf install re2c bison autoconf make libtool ccache libxml2-devel sqlite-devel
 
----
+Generate configure:
 
-## Lancer le projet
+    ./buildconf
 
-Toutes les commandes se lancent depuis le dossier `fastfood-bigdata` (PowerShell sous Windows).
+Configure your build. `--enable-debug` is recommended for development, see
+`./configure --help` for a full list of options.
 
-### 1. Démarrer l'environnement
+    # For development
+    ./configure --enable-debug
+    # For production
+    ./configure
 
-```powershell
-docker compose up -d
-docker compose ps
-```
+Build PHP. To speed up the build, specify the maximum number of jobs using `-j`:
 
-Vérifications :
+    make -j4
 
-- http://localhost:8080 affiche **Alive Workers: 2**
-- `docker compose logs kafka-init` affiche `Topic: orders  PartitionCount: 3`
-- le bucket existe :
+The number of jobs should usually match the number of available cores, which
+can be determined using `nproc`.
 
-```powershell
-docker exec minio mc alias set local http://localhost:9000 minioadmin minioadmin
-docker exec minio mc ls local
-```
+## Testing PHP source code
 
-### 2. Générer les données
+PHP ships with an extensive test suite, the command `make test` is used after
+successful compilation of the sources to run this test suite.
 
-```powershell
-docker exec -w /home/jovyan/work jupyter python producer.py --mode restaurants
-docker exec -w /home/jovyan/work jupyter python producer.py --mode file --n 50000
-```
+It is possible to run tests using multiple cores by setting `-jN` in
+`TEST_PHP_ARGS`:
 
-Résultat : `work/data/restaurants.json` (200 restaurants) et `work/data/orders_history.jsonl` (50 000 événements,
-environ 5 % d'événements en retard et 2 % de doublons).
+    make TEST_PHP_ARGS=-j4 test
 
-### 3. Déposer les données dans la couche Bronze
+Shall run `make test` with a maximum of 4 concurrent jobs: Generally the maximum
+number of jobs should not exceed the number of cores available.
 
-```powershell
-docker cp work\data\orders_history.jsonl minio:/tmp/orders_history.jsonl
-docker exec minio mc cp /tmp/orders_history.jsonl local/lake/bronze/history/orders_history.jsonl
+The [qa.php.net](https://qa.php.net) site provides more detailed info about
+testing and quality assurance.
 
-docker cp work\data\restaurants.json minio:/tmp/restaurants.json
-docker exec minio mc cp /tmp/restaurants.json local/lake/bronze/referentiel/restaurants.json
-```
+## Installing PHP built from source
 
-### 4. Exécuter les notebooks
+After a successful build (and test), PHP may be installed with:
 
-Ouvrir http://localhost:8888 (token `bigdata`), aller dans `work/notebooks/`, puis exécuter les notebooks **dans l'ordre**,
-cellule par cellule :
+    make install
 
-| Notebook          | Contenu                                                                                                     |
-| ----------------- | ----------------------------------------------------------------------------------------------------------- |
-| `partie1.ipynb` | SparkSession connectée au Master, version, cœurs disponibles                                              |
-| `partie2.ipynb` | RDD : CA et panier moyen par ville, top 5 des restaurants, lineage                                          |
-| `partie3.ipynb` | Schéma explicite, DataFrame et SQL, jointure, UDF vs `when/otherwise`, Parquet Silver, `explain(True)` |
-| `partie4.ipynb` | GraphFrames : degrés, PageRank, composantes connexes, motifs, `aggregateMessages`                        |
+Depending on your permissions and prefix, `make install` may need super user
+permissions.
 
-Avant d'ouvrir un nouveau notebook, arrêter le kernel du précédent (**Kernel → Shut Down Kernel**) pour libérer
-les cœurs du cluster.
+## PHP extensions
 
-Vérifier le contenu du Data Lake :
+Extensions provide additional functionality on top of PHP. PHP consists of many
+essential bundled extensions. Additional extensions can be found in the PHP
+Extension Community Library - [PECL](https://pecl.php.net).
 
-```powershell
-docker exec minio mc ls --recursive local/lake/
-```
+## Contributing
 
-### 5. Jalon 2 : streaming (Parties 5 et 6)
+The PHP source code is located in the Git repository at
+[github.com/php/php-src](https://github.com/php/php-src). Contributions are most
+welcome by forking the repository and sending a pull request.
 
-Les Parties 5 et 6 sont des **scripts PySpark** (une requête de streaming tourne sans fin : un script démarre et
-arrête proprement ses requêtes, ce qui rend la démonstration reproductible).
+Discussions are done on GitHub, but depending on the topic can also be relayed
+to the official PHP developer mailing list internals@lists.php.net.
 
-a) Copier une fois les jars des connecteurs dans `work/jars/` (après avoir exécuté au moins une fois les notebooks,
-qui les téléchargent dans `~/.ivy2/jars`) :
+New features require an RFC and must be accepted by the developers. See
+[Request for comments - RFC](https://wiki.php.net/rfc) and
+[Voting on PHP features](https://wiki.php.net/rfc/voting) for more information
+on the process.
 
-```powershell
-docker exec jupyter bash -c "mkdir -p /home/jovyan/work/jars && cp /home/jovyan/.ivy2/jars/*.jar /home/jovyan/work/jars/ && rm -f /home/jovyan/work/jars/*slf4j*"
-```
+Bug fixes don't require an RFC. If the bug has a GitHub issue, reference it in
+the commit message using `GH-NNNNNN`. Use `#NNNNNN` for tickets in the old
+[bugs.php.net](https://bugs.php.net) bug tracker.
 
-b) Dans un **premier terminal**, lancer le producteur Kafka (laisser tourner) :
+    Fix GH-7815: php_uname doesn't recognise latest Windows versions
+    Fix #55371: get_magic_quotes_gpc() throws deprecation warning
 
-```powershell
-docker exec -it jupyter python -u /home/jovyan/work/producer.py --mode kafka --rate 20
-```
+See [Git workflow](https://wiki.php.net/vcs/gitworkflow) for details on how pull
+requests are merged.
 
-c) Dans un **second terminal**, lancer la partie voulue :
+### Guidelines for contributors
 
-```powershell
-docker exec -it -e PYTHONPATH=/usr/local/spark/python:/usr/local/spark/python/lib/py4j-0.10.9.7-src.zip jupyter python -u /home/jovyan/work/partie5_streaming.py
-docker exec -it -e PYTHONPATH=/usr/local/spark/python:/usr/local/spark/python/lib/py4j-0.10.9.7-src.zip jupyter python -u /home/jovyan/work/partie6_pipeline.py
-```
+See further documents in the repository for more information on how to
+contribute:
 
-| Script                   | Contenu                                                                                                                                                                                                         |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `partie5_streaming.py` | Lecture Kafka + `from_json`, couche Bronze (JSON), comptage en mode `complete`, fenêtres avec watermark de 10 min en mode `update` et lignes ignorées                                                   |
-| `partie6_pipeline.py`  | Déduplication (`dropDuplicatesWithinWatermark`), jointure stream-static, Silver Parquet, fenêtres tumbling / sliding / session, Gold Delta par `MERGE`, `DESCRIBE HISTORY`, test d'arrêt et de reprise |
+- [Contributing to PHP](/CONTRIBUTING.md)
+- [PHP coding standards](/CODING_STANDARDS.md)
+- [Internal documentation](https://php.github.io/php-src/)
+- [Mailing list rules](/docs/mailinglist-rules.md)
+- [PHP release process](/docs/release-process.md)
 
-d) Vérifications utiles pendant la démonstration :
+## Credits
 
-```powershell
-docker exec minio mc ls --recursive local/lake/ --summarize
-docker exec minio mc cat local/lake/checkpoints/silver_orders_clean/offsets/8
-docker exec minio mc ls --recursive local/lake/gold/kpi_city_10min/_delta_log/
-```
-
-Arrêter le producteur avec `Ctrl + C` (ou `docker exec jupyter pkill -f producer.py`).
-
-### 6. Arrêter
-
-```powershell
-docker compose down        # arrête tout (les données MinIO sont conservées dans le volume)
-docker compose down -v     # arrête tout et supprime aussi les données MinIO
-```
-
----
-
-## Mémoire (machines à 8 Go de RAM)
-
-Docker Desktop ne dispose alors que d'environ 3,7 Go. Pour le Jalon 1 :
-
-```powershell
-docker compose stop kafka kafka-init       # Kafka n'est pas utilisé dans les Parties 1 à 4
-```
-
-Pour le Jalon 2, Kafka est limité à 512 Mo de heap, un seul worker suffit (`docker compose stop spark-worker-2`),
-et les scripts utilisent `spark.executor.memory=768m`, `spark.sql.shuffle.partitions=4` et les jars locaux
-(`extraClassPath`) pour éviter que les executors téléchargent le jar AWS de 280 Mo.
-
-Pour la Partie 4 (composantes connexes), un seul worker suffit :
-
-```powershell
-docker compose stop spark-worker-2
-# ... exécuter partie4.ipynb ...
-docker compose start spark-worker-2
-```
-
-Le notebook de la Partie 4 utilise aussi `localCheckpoint()`, `spark.sql.maxPlanStringLength` et
-`connectedComponents(algorithm="graphx")` pour limiter la mémoire du driver.
-
----
-
-## Principaux résultats (Jalon 1)
-
-- 15 243 commandes livrées après suppression des doublons
-- CA par ville : Casablanca 861 635,73 MAD, Rabat 608 437,57, Marrakech 399 662,95, Tanger 319 671,11
-- Jointure en `BroadcastHashJoin` ; UDF Python environ 3 fois plus lente que `when/otherwise`
-- Graphe : 10 740 sommets, 12 309 arêtes, 4 composantes connexes (une par ville)
-
-## Principaux résultats (Jalon 2)
-
-- Watermark de 10 minutes : 3 événements trop en retard ignorés (`numRowsDroppedByWatermark`)
-- Gold (fenêtre 21:40–21:50) : Casablanca 427 commandes / 55 621,39 MAD, Rabat 281 / 41 605,82, Marrakech 210 / 25 249,38, Tanger 177 / 22 697,21
-- Taux d'annulation (fenêtre glissante) : Marrakech 17,39 %, Tanger 12,5 %, Casablanca 7,41 %, Rabat 3,51 %
-- Table Delta Gold : 14 versions (CREATE TABLE puis 13 `MERGE`)
-- Reprise après 2 minutes d'arrêt : redémarrage exactement aux mêmes offsets, 3 088 événements rattrapés, 0 doublon dans Silver
+For the list of people who've put work into PHP, please see the
+[PHP credits page](https://www.php.net/credits.php).
